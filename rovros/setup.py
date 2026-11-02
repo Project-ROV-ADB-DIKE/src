@@ -30,7 +30,9 @@ setup(
 	        'joyudp_node = rovros.rov_joyudp:main',
             'camera_node = rovros.rov_camera:main',
             'failsafe_node = rovros.rov_failsafe:main',
-            'keyboard_node = rovros.rov_keyboardudp:main'
+            'keyboard_node = rovros.rov_keyboardudp:main',
+            'rolltrig_node = rovros.rov_rolltrig:main',
+            'videosubmission_node = rovros.rov_videosubmission:main'
         ],
     },
 )
