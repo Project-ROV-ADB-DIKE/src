@@ -28,7 +28,7 @@ class ROVControlNode(Node):
     def __init__(self):
         super().__init__('rov_control_node')
 
-        #Pixhawk via mavlink-router (see scripts/start_mavlink_router.sh)
+        #Pixhawk via mavlink-router (see scripts/script_mavrouter.sh)
         self.master = mavutil.mavlink_connection('127.0.0.1:14551', baud=57600)
 
         self.get_logger().info('Waiting for Pixhawk heartbeat...')

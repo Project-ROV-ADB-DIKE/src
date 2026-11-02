@@ -1,0 +1,28 @@
+#Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+#colcon / ROS 2 workspace
+install/
+log/
+rosbag2_*/*
+
+#ROS 2 generated python
+*.launch.py.orig
+
+#IDE / editor
+.vscode/
+.idea/
+*.swp
+*~
+
+#OS
+.DS_Store
+Thumbs.db
+
+#Testing
+.pytest_cache/

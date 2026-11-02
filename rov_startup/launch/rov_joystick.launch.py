@@ -1,6 +1,6 @@
 """Mode joystick: jalankan ROV dengan input dari joystick.
 
-Prerequisite: mavlink-router sudah jalan (scripts/start_mavlink_router.sh).
+Prerequisite: mavlink-router sudah jalan (scripts/script_mavrouter.sh).
 Input: joystick di PC operator mengirim JSON ke port 5005.
 
 Run:

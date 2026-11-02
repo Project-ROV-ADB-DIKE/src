@@ -22,7 +22,7 @@ class ROVDepthNode(Node):
 
         self.publisher = self.create_publisher(ROVDepth, 'rov/sensor/depth', 10)
 
-        #mavlink-router endpoint 14552 (see scripts/start_mavlink_router.sh)
+        #mavlink-router endpoint 14552 (see scripts/script_mavrouter.sh)
         self.master = mavutil.mavlink_connection('127.0.0.1:14552', baud=57600)
         self.master.wait_heartbeat()
         self.get_logger().info('Connected to Pixhawk (depth)')

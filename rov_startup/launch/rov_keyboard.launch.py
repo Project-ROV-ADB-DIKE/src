@@ -1,6 +1,6 @@
 """Mode keyboard: jalankan ROV dengan input dari keyboard.
 
-Prerequisite: mavlink-router sudah jalan (scripts/start_mavlink_router.sh).
+Prerequisite: mavlink-router sudah jalan (scripts/script_mavrouter.sh).
 Input: keyboard di PC operator mengirim JSON ke port 5006.
 
 Run:

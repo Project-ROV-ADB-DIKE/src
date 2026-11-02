@@ -705,16 +705,11 @@ Catatan untuk pengembangan selanjutnya (belum diperbaiki):
    dideklarasikan sebagai `exec_depend`, sehingga `rosdep install` tidak akan
    memasangnya otomatis.
 
-4. **Beberapa komentar merujuk path script yang salah.**
-   Komentar di `rov_att.py`, `rov_depth.py`, dan `rov_control.py` menyebut
-   `scripts/start_mavlink_router.sh`, padahal nama file sebenarnya adalah
-   `scripts/script_mavrouter.sh`.
-
-5. **Test linter `rov_startup` masih template.**
+4. **Test linter `rov_startup` masih template.**
    `test_copyright.py` di-skip, dan belum ada test untuk package `rovros`
    maupun `rov_msgs`.
 
-6. **Belum ada dukungan video streaming ke PC operator.**
+5. **Belum ada dukungan video streaming ke PC operator.**
    `rov_camera.py` hanya menampilkan jendela lokal, sehingga hanya berguna di
    Jetson yang punya monitor. Untuk operasi headless, video perlu di-stream
    (mis. GStreamer/UDP) ke PC operator.
