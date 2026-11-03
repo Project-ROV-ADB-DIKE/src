@@ -27,14 +27,14 @@ from std_msgs.msg import Empty
 
 from rov_msgs.msg import ROVControl
 
-#(nama, durasi detik, surge, heave, yaw)
 #surge + = maju, heave - = turun, yaw + = belok kanan (CW)
 #heave 0 saat ALT_HOLD = tahan kedalaman
 PHASES = [
+#   (nama, durasi, surge, heave, yaw)
     ('ARM', 1.0, 0.00, 0.00, 0.00),
     ('DIVE', 2.5, 0.00, -0.40, 0.00),
     ('FORWARD', 7.0, 0.50, 0.00, 0.00),
-    ('TURN', 4.5, 0.00, 0.00, 0.50),
+    ('TURN', 3.0, 0.00, 0.00, 0.50),
     ('BACK', 6.5, 0.50, 0.00, 0.00),
     ('STOP', 0.5, 0.00, 0.00, 0.00),
 ]
