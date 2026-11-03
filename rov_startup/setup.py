@@ -6,7 +6,7 @@ package_name = 'rov_startup'
 
 setup(
     name=package_name,
-    version='0.0.0',
+    version='0.1.0',
     packages=find_packages(exclude=['test']),
     data_files=[
         ('share/ament_index/resource_index/packages',
@@ -18,8 +18,8 @@ setup(
     zip_safe=True,
     maintainer='rov',
     maintainer_email='rov@todo.todo',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    description='Launch file untuk menjalankan sistem ROV',
+    license='Apache-2.0',
     extras_require={
         'test': [
             'pytest',

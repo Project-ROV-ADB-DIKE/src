@@ -1,0 +1,25 @@
+# Normalisasi line ending agar aman dipakai bergantian di Windows dan Linux.
+# Default: git mendeteksi file teks, disimpan sebagai LF di repository.
+* text=auto eol=lf
+
+# Script shell wajib LF supaya tetap bisa dieksekusi di Linux/Jetson.
+*.sh text eol=lf
+
+# File teks proyek: selalu LF.
+*.py          text eol=lf
+*.msg         text eol=lf
+*.xml         text eol=lf
+*.md          text eol=lf
+*.cfg         text eol=lf
+*.txt         text eol=lf
+*.json        text eol=lf
+*.yaml        text eol=lf
+*.yml         text eol=lf
+CMakeLists.txt text eol=lf
+
+# File biner: jangan diubah line ending maupun konversinya.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.mp4  binary
+*.bag  binary
