@@ -1,7 +1,10 @@
 """Video submission node: menjalankan misi AUV dengan timer per fase.
 
-Alur: robot diam menunggu trigger, lalu menjalankan fase berurutan
-(ARM, DIVE, FORWARD, TURN, BACK, STOP), lalu kembali diam.
+Alur: robot diam menunggu trigger, lalu WAIT 3 detik (disarmed),
+ARM, DIVE, jeda, FORWARD, jeda, TURN, jeda, BACK, STOP, lalu kembali diam.
+
+Jeda 1 detik tetap dalam ALT_HOLD, jadi kedalaman ditahan selama jeda.
+Hanya fase WAIT yang disarmed dan memakai mode MANUAL.
 
 Trigger: satu pesan kosong di /rov/mission/trigger (dari rov_rolltrig).
 Semua keputusan misi ada di node ini - node trigger hanya memberi tanda.
@@ -10,7 +13,7 @@ Setiap fase punya durasi sendiri (open-loop). Tidak ada timer global.
 Misi selalu selesai karena fase terakhir pasti habis.
 
 Mode selama misi: ALT_HOLD, supaya kedalaman tetap terjaga saat heave = 0.
-Mode saat diam / abort / selesai: MANUAL.
+Mode saat WAIT / diam / abort / selesai: MANUAL.
 
 Perintah dikirim terus ke /rov/control/command (20 Hz) supaya watchdog
 rov_control tidak pernah aktif. Saat diam, perintah = netral + disarm.
@@ -29,14 +32,19 @@ from rov_msgs.msg import ROVControl
 
 #surge + = maju, heave - = turun, yaw + = belok kanan (CW)
 #heave 0 saat ALT_HOLD = tahan kedalaman
+#WAIT = disarmed + MANUAL, sisanya armed + ALT_HOLD
 PHASES = [
-#   (nama, durasi, surge, heave, yaw)
-    ('ARM', 1.0, 0.00, 0.00, 0.00),
-    ('DIVE', 2.5, 0.00, -0.40, 0.00),
-    ('FORWARD', 7.0, 0.50, 0.00, 0.00),
-    ('TURN', 3.0, 0.00, 0.00, 0.50),
-    ('BACK', 6.5, 0.50, 0.00, 0.00),
-    ('STOP', 0.5, 0.00, 0.00, 0.00),
+#   (nama, durasi, arm, alt_hold, surge, heave, yaw)
+    ('WAIT', 3.0, False, False, 0.00, 0.00, 0.00),
+    ('ARM', 1.0, True, True, 0.00, 0.00, 0.00),
+    ('DIVE', 2.5, True, True, 0.00, -0.40, 0.00),
+    ('PAUSE', 1.0, True, True, 0.00, 0.00, 0.00),
+    ('FORWARD', 7.0, True, True, 0.50, 0.00, 0.00),
+    ('PAUSE', 1.0, True, True, 0.00, 0.00, 0.00),
+    ('TURN', 3.0, True, True, 0.00, 0.00, 0.50),
+    ('PAUSE', 1.0, True, True, 0.00, 0.00, 0.00),
+    ('BACK', 6.5, True, True, 0.50, 0.00, 0.00),
+    ('STOP', 0.5, True, True, 0.00, 0.00, 0.00),
 ]
 
 PUBLISH_PERIOD = 0.05   #detik, 20 Hz (watchdog rov_control 0.5 s)
@@ -76,7 +84,7 @@ class ROVVideoSubmissionNode(Node):
         self.phase_start_time = time.monotonic()
 
         total_time = sum(phase[1] for phase in PHASES)
-        self.get_logger().warn(f'MISSION START ({total_time:.1f}s, ALT_HOLD)')
+        self.get_logger().warn(f'MISSION START ({total_time:.1f}s)')
         self.log_phase()
 
     def abort_mission(self):
@@ -108,10 +116,8 @@ class ROVVideoSubmissionNode(Node):
 
             self.log_phase()
 
-        name, duration, surge, heave, yaw = PHASES[self.phase_index]
-        self.publish_command(
-            arm=True, alt_hold=True, surge=surge, heave=heave, yaw=yaw
-        )
+        name, duration, arm, alt_hold, surge, heave, yaw = PHASES[self.phase_index]
+        self.publish_command(arm, alt_hold, surge, heave, yaw)
 
     def publish_idle(self):
         self.publish_command(arm=False, alt_hold=False, surge=0.0, heave=0.0, yaw=0.0)
@@ -126,9 +132,9 @@ class ROVVideoSubmissionNode(Node):
         self.publisher.publish(msg)
 
     def log_phase(self):
-        name, duration, surge, heave, yaw = PHASES[self.phase_index]
+        name, duration, arm, alt_hold, surge, heave, yaw = PHASES[self.phase_index]
         self.get_logger().info(
-            f'PHASE {name} ({duration:.1f}s) '
+            f'PHASE {name} ({duration:.1f}s) arm={arm} '
             f'surge={surge:+.2f} heave={heave:+.2f} yaw={yaw:+.2f}'
         )
 
