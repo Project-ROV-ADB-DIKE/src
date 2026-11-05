@@ -35,15 +35,15 @@ from rov_msgs.msg import ROVControl
 #WAIT = disarmed + MANUAL, sisanya armed + ALT_HOLD
 PHASES = [
 #   (nama, durasi, arm, alt_hold, surge, heave, yaw)
-    ('WAIT', 3.0, False, False, 0.00, 0.00, 0.00),
+    ('WAIT', 4.0, False, False, 0.00, 0.00, 0.00),
     ('ARM', 1.0, True, True, 0.00, 0.00, 0.00),
-    ('DIVE', 2.5, True, True, 0.00, -0.40, 0.00),
+    ('DIVE', 1.5, True, True, 0.00, -0.40, 0.00),
     ('PAUSE', 1.0, True, True, 0.00, 0.00, 0.00),
-    ('FORWARD', 7.0, True, True, 0.50, 0.00, 0.00),
+    ('FORWARD', 6.0, True, True, 0.60, 0.00, 0.00),
     ('PAUSE', 1.0, True, True, 0.00, 0.00, 0.00),
     ('TURN', 3.0, True, True, 0.00, 0.00, 0.50),
     ('PAUSE', 1.0, True, True, 0.00, 0.00, 0.00),
-    ('BACK', 6.5, True, True, 0.50, 0.00, 0.00),
+    ('BACK', 8.0, True, True, 0.60, 0.00, 0.00),
     ('STOP', 0.5, True, True, 0.00, 0.00, 0.00),
 ]
 
