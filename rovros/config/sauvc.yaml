@@ -1,0 +1,74 @@
+#Parameter untuk node SAUVC (rovros/sauvc_2027).
+#
+#Cara pakai:
+#    ros2 launch rov_startup sauvc_qual_sim.launch.py
+#    ros2 launch rov_startup sauvc_qual_sim.launch.py show_debug:=true
+#
+#Ganti backend deteksi cukup dengan mengubah model_path di bawah, lalu
+#restart node. Kosong = detektor HSV tanpa ML (dipakai di simulasi).
+#Diisi path .pt = YOLO (Fase 2, backend belum ditambahkan).
+#
+#sauvc_qual hanya membaca pesan ROVCamera, jadi ganti backend tidak
+#mengubah algoritma kualifikasi.
+
+sauvc_cam:
+  ros__parameters:
+    #Topik
+    image_topic: /sauvc/camera/image
+    detection_topic: /sauvc/detection
+    debug_topic: /sauvc/debug
+
+    #"camera" = hanya metadata (tanpa deteksi), "auv" = deteksi aktif
+    mode: auv
+
+    #"" = detektor HSV klasik; path .pt = YOLO (Fase 2)
+    model_path: ""
+    class_names: ["gate"]
+
+    #Detektor HSV (OpenCV: H 0-179, S/V 0-255)
+    hsv_min: [8, 120, 120]
+    hsv_max: [25, 255, 255]
+    min_post_height_px: 12
+    max_gap_px: 2
+
+    #EMA: 0.0 = tanpa smoothing, 1.0 = pakai pengukuran terbaru saja
+    smooth_alpha: 0.5
+    publish_debug: true
+
+
+sauvc_qual:
+  ros__parameters:
+    #Topik
+    camera_topic: /sauvc/detection
+    depth_topic: /rov/sensor/depth
+    trigger_topic: /rov/mission/trigger
+    command_topic: /rov/control/command
+    gate_class: gate
+
+    #false = tunggu trigger (rolltrig / ros2 topic pub)
+    auto_start: false
+    command_rate_hz: 20.0
+
+    #Kedalaman (positif ke bawah)
+    target_depth: 0.7
+    surface_depth: 0.1
+
+    #Waktu
+    arm_time_s: 1.0
+    settle_s: 1.5
+    pass_time_s: 3.0
+    uturn_time_s: 3.0
+    detection_timeout_s: 0.5
+    search_timeout_s: 30.0
+
+    #Perintah gerak
+    dive_heave: -0.4
+    surface_heave: 0.4
+    surge: 0.4
+    yaw_kp: 0.8
+    yaw_limit: 0.5
+    uturn_yaw: 0.5
+
+    #Gate dianggap dekat kalau tinggi bbox >= nilai ini (piksel, 1280x720).
+    #bbox_h = fx * 1.0 m / jarak, fx = 935.6 px -> 400 px kira-kira 2.3 m.
+    pass_bbox_h: 400.0

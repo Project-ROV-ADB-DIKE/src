@@ -1,3 +1,6 @@
+import os
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'rovros'
@@ -10,6 +13,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -32,7 +36,10 @@ setup(
             'failsafe_node = rovros.rov_failsafe:main',
             'keyboard_node = rovros.rov_keyboardudp:main',
             'rolltrig_node = rovros.rov_rolltrig:main',
-            'videosubmission_node = rovros.rov_videosubmission:main'
+            'videosubmission_node = rovros.rov_videosubmission:main',
+            #SAUVC 2027 (rovros/sauvc_2027)
+            'sauvc_cam = rovros.sauvc_2027.sauvc_cam:main',
+            'sauvc_qual = rovros.sauvc_2027.sauvc_qual:main'
         ],
     },
 )

@@ -18,6 +18,8 @@
 
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>rovros</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend>
+  <exec_depend>rqt_image_view</exec_depend>
 
 
   <export>
