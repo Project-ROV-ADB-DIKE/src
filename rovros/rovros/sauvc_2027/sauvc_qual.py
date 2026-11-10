@@ -1,11 +1,8 @@
 """sauvc_qual: SAUVC qualification mission (detection -> yaw command).
 
-Trigger handling is the same as rov_videosubmission:
-    one Empty on /rov/mission/trigger while idle  -> start the mission
-    one Empty while the mission is running        -> abort (neutral + disarm)
-
-On the real ROV the trigger comes from rolltrig_node. In simulation the ROV
-cannot be tilted by hand, so publish the same message manually:
+Trigger (same rule as rov_videosubmission):
+    one Empty while idle -> start, one Empty while running -> abort
+In simulation publish it manually:
     ros2 topic pub --once /rov/mission/trigger std_msgs/msg/Empty
 
 Mission:
@@ -14,22 +11,54 @@ Mission:
          -> SETTLE_4 -> SURFACE -> DONE
 
 Rules:
-    - dive until depth > target_depth (basic if), then hold depth with ALT_HOLD
-    - horizontal correction is yaw only, from error_x of the gate detection
-    - no y-axis correction
+    - dive until depth > target_depth, then hold depth with ALT_HOLD
+    - horizontal correction is yaw only, from error_x of the gate
     - every movement is followed by a still pause (SETTLE)
     - U-turn is open loop (yaw for a fixed time)
-    - if the gate is never found, the mission surfaces instead of ramming
+    - if the gate is never passed, the mission surfaces instead of ramming
 """
 
 import time
+from dataclasses import dataclass
 from enum import Enum
+from types import SimpleNamespace
 
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Empty
 
 from rov_msgs.msg import ROVCamera, ROVControl, ROVDepth
+
+#Parameter defaults; names must match config/sauvc.yaml
+DEFAULTS = {
+    'camera_topic': '/sauvc/detection',
+    'depth_topic': '/rov/sensor/depth',
+    'trigger_topic': '/rov/mission/trigger',
+    'command_topic': '/rov/control/command',
+    'gate_class': 'gate',
+    'auto_start': False,
+    'command_rate_hz': 20.0,
+
+    'target_depth': 0.7,        #positive downwards
+    'surface_depth': 0.1,
+
+    'arm_time_s': 1.0,
+    'settle_s': 1.5,
+    'pass_time_s': 3.0,
+    'uturn_time_s': 3.0,
+    'detection_timeout_s': 0.5,
+    'search_timeout_s': 30.0,
+
+    'dive_heave': -0.4,
+    'surface_heave': 0.4,
+    'surge': 0.4,
+    'yaw_kp': 0.8,
+    'yaw_limit': 0.5,
+    'uturn_yaw': 0.5,
+
+    #Gate is close when bbox height reaches this (pixels, 1280x720)
+    'pass_bbox_h': 400.0,
+}
 
 
 class State(Enum):
@@ -52,320 +81,283 @@ class State(Enum):
     ABORT = 'ABORT'
 
 
-#States where no command is sent and the ROV stays disarmed
+@dataclass
+class Gate:
+    """Latest gate measurement (already filtered for staleness)."""
+
+    error_x_norm: float
+    bbox_h: float
+
+
+@dataclass
+class Command:
+    """One ROVControl command; active=False means neutral + disarm."""
+
+    active: bool = False
+    surge: float = 0.0
+    heave: float = 0.0
+    yaw: float = 0.0
+
+
+#Mission is over, only a new trigger can restart it
 IDLE_STATES = (State.IDLE, State.DONE, State.ABORT)
 
-#States that drive forward and correct the heading with yaw
-TRACK_STATES = (State.FORWARD_1, State.TRACK_1, State.FORWARD_2, State.TRACK_2)
+#Moving forward while steering at the gate
+TRACK_STATES = (State.FORWARD_1, State.TRACK_1,
+                State.FORWARD_2, State.TRACK_2)
+FORWARD_STATES = (State.FORWARD_1, State.FORWARD_2)
+
+SETTLE_NEXT = {
+    State.SETTLE_1: State.FORWARD_1,
+    State.SETTLE_2: State.UTURN,
+    State.SETTLE_3: State.FORWARD_2,
+    State.SETTLE_4: State.SURFACE,
+}
+
+TRACK_AFTER = {
+    State.FORWARD_1: State.TRACK_1,
+    State.FORWARD_2: State.TRACK_2,
+}
+
+PASS_AFTER = {
+    State.FORWARD_1: State.PASS_1,
+    State.TRACK_1: State.PASS_1,
+    State.FORWARD_2: State.PASS_2,
+    State.TRACK_2: State.PASS_2,
+}
+
+PASS_NEXT = {
+    State.PASS_1: State.SETTLE_2,
+    State.PASS_2: State.SETTLE_4,
+}
 
 
-class SauvcQualNode(Node):
+class Mission:
+    """Qualification state machine, independent of ROS."""
+
+    def __init__(self, cfg, logger):
+        self.cfg = cfg
+        self.log = logger
+
+        self.state = State.IDLE
+        self.state_time = 0.0
+
+        self._search_start = None
+        self._last_warn = 0.0
+
+    def trigger(self, now):
+        """Start from an idle state, otherwise abort the running mission."""
+        if self.state in IDLE_STATES:
+            self._search_start = None
+            self._enter(State.ARM, now)
+            self.log.warn('MISSION START')
+        else:
+            self._enter(State.ABORT, now)
+            self.log.warn('MISSION ABORT -> neutral + disarm + MANUAL')
+
+    def update(self, now, depth, gate):
+        """Advance the state machine and return the command to publish."""
+        if self.state in IDLE_STATES:
+            return Command()
+
+        cmd = Command(active=True)
+
+        if self.state == State.ARM:
+            if self._elapsed(now) >= self.cfg.arm_time_s:
+                self._enter(State.DIVE, now)
+
+        elif self.state == State.DIVE:
+            cmd.heave = self.cfg.dive_heave
+            if depth is None:
+                self._warn(now, 'Waiting for depth')
+            elif depth > self.cfg.target_depth:
+                self.log.info(
+                    f'Depth {depth:.2f} m > {self.cfg.target_depth:.2f} m'
+                )
+                self._enter(State.SETTLE_1, now)
+
+        elif self.state in SETTLE_NEXT:
+            if self._elapsed(now) >= self.cfg.settle_s:
+                self._enter(SETTLE_NEXT[self.state], now)
+
+        elif self.state in TRACK_STATES:
+            cmd.surge = self.cfg.surge
+            self._steer(now, gate, cmd)
+
+        elif self.state in PASS_NEXT:
+            cmd.surge = self.cfg.surge
+            if self._elapsed(now) >= self.cfg.pass_time_s:
+                self._enter(PASS_NEXT[self.state], now)
+
+        elif self.state == State.UTURN:
+            cmd.yaw = self.cfg.uturn_yaw
+            if self._elapsed(now) >= self.cfg.uturn_time_s:
+                self._enter(State.SETTLE_3, now)
+
+        elif self.state == State.SURFACE:
+            cmd.heave = self.cfg.surface_heave
+            if depth is None:
+                self._warn(now, 'Waiting for depth')
+            elif depth <= self.cfg.surface_depth:
+                self.log.warn(f'Surfaced (depth {depth:.2f} m), mission done')
+                self._enter(State.DONE, now)
+                return Command()
+
+        return cmd
+
+    def _steer(self, now, gate, cmd):
+        """Forward leg: steer at the gate, go to PASS when it is close."""
+        if gate is not None:
+            cmd.yaw = self._yaw(gate.error_x_norm)
+            if gate.bbox_h >= self.cfg.pass_bbox_h:
+                self._enter(PASS_AFTER[self.state], now)
+            elif self.state in FORWARD_STATES:
+                self._enter(TRACK_AFTER[self.state], now)
+        else:
+            self._warn(now, 'No gate detected, going straight')
+
+        if self._search_expired(now):
+            self.log.error(
+                f'Gate not passed within {self.cfg.search_timeout_s:.0f} s '
+                '(lost or never reached) -> surfacing'
+            )
+            self._enter(State.SURFACE, now)
+
+    def _yaw(self, error_x_norm):
+        yaw = self.cfg.yaw_kp * float(error_x_norm)
+        return max(-self.cfg.yaw_limit, min(self.cfg.yaw_limit, yaw))
+
+    def _enter(self, state, now):
+        if state == self.state:
+            return
+        self.state = state
+        self.state_time = now
+
+        if state in FORWARD_STATES:
+            self._search_start = now
+
+        note = ''
+        if state == State.DIVE:
+            note = f' target={self.cfg.target_depth:.2f} m'
+        elif state == State.SURFACE:
+            note = f' target={self.cfg.surface_depth:.2f} m'
+        self.log.info(f'STATE {state.value}{note}')
+
+    def _elapsed(self, now):
+        return now - self.state_time
+
+    def _search_expired(self, now):
+        return (self._search_start is not None
+                and now - self._search_start > self.cfg.search_timeout_s)
+
+    def _warn(self, now, msg):
+        """Throttled warning so a silent sensor does not flood the console."""
+        if now - self._last_warn >= 5.0:
+            self._last_warn = now
+            self.log.warn(msg)
+
+
+class SauvcQual(Node):
 
     def __init__(self):
         super().__init__('sauvc_qual')
+        self.cfg = self._params()
+        self.mission = Mission(self.cfg, self.get_logger())
 
-        #-------------------------------------------------------------- params
-        self.declare_parameter('camera_topic', '/sauvc/detection')
-        self.declare_parameter('depth_topic', '/rov/sensor/depth')
-        self.declare_parameter('trigger_topic', '/rov/mission/trigger')
-        self.declare_parameter('command_topic', '/rov/control/command')
-        self.declare_parameter('gate_class', 'gate')
-
-        self.declare_parameter('auto_start', False)
-        self.declare_parameter('command_rate_hz', 20.0)
-
-        self.declare_parameter('target_depth', 0.7)
-        self.declare_parameter('surface_depth', 0.1)
-
-        self.declare_parameter('arm_time_s', 1.0)
-        self.declare_parameter('settle_s', 1.5)
-
-        self.declare_parameter('dive_heave', -0.4)
-        self.declare_parameter('surface_heave', 0.4)
-
-        self.declare_parameter('surge', 0.4)
-        self.declare_parameter('yaw_kp', 0.8)
-        self.declare_parameter('yaw_limit', 0.5)
-
-        self.declare_parameter('pass_bbox_h', 400.0)
-        self.declare_parameter('pass_time_s', 3.0)
-
-        self.declare_parameter('uturn_yaw', 0.5)
-        self.declare_parameter('uturn_time_s', 3.0)
-
-        self.declare_parameter('detection_timeout_s', 0.5)
-        self.declare_parameter('search_timeout_s', 30.0)
-
-        self.camera_topic = self.get_parameter('camera_topic').value
-        self.depth_topic = self.get_parameter('depth_topic').value
-        self.trigger_topic = self.get_parameter('trigger_topic').value
-        self.command_topic = self.get_parameter('command_topic').value
-        self.gate_class = self.get_parameter('gate_class').value
-
-        self.command_rate_hz = float(self.get_parameter('command_rate_hz').value)
-        self.target_depth = float(self.get_parameter('target_depth').value)
-        self.surface_depth = float(self.get_parameter('surface_depth').value)
-        self.arm_time_s = float(self.get_parameter('arm_time_s').value)
-        self.settle_s = float(self.get_parameter('settle_s').value)
-        self.dive_heave = float(self.get_parameter('dive_heave').value)
-        self.surface_heave = float(self.get_parameter('surface_heave').value)
-        self.surge = float(self.get_parameter('surge').value)
-        self.yaw_kp = float(self.get_parameter('yaw_kp').value)
-        self.yaw_limit = float(self.get_parameter('yaw_limit').value)
-        self.pass_bbox_h = float(self.get_parameter('pass_bbox_h').value)
-        self.pass_time_s = float(self.get_parameter('pass_time_s').value)
-        self.uturn_yaw = float(self.get_parameter('uturn_yaw').value)
-        self.uturn_time_s = float(self.get_parameter('uturn_time_s').value)
-        self.detection_timeout_s = float(
-            self.get_parameter('detection_timeout_s').value
-        )
-        self.search_timeout_s = float(
-            self.get_parameter('search_timeout_s').value
-        )
-
-        #------------------------------------------------------------ runtime
         self.depth = None
         self.gate = None
-        self.last_detection_time = None
-        self.search_start_time = None
+        self.gate_time = None
 
-        self.depth_warn_time = 0.0
-
-        self.state = State.IDLE
-        self.state_time = time.monotonic()
-
-        #------------------------------------------------------------ ROS I/O
         self.control_pub = self.create_publisher(
-            ROVControl, self.command_topic, 10
+            ROVControl, self.cfg.command_topic, 10
+        )
+        self.create_subscription(
+            ROVCamera, self.cfg.camera_topic, self.on_camera, 10
+        )
+        self.create_subscription(
+            ROVDepth, self.cfg.depth_topic, self.on_depth, 10
+        )
+        self.create_subscription(
+            Empty, self.cfg.trigger_topic, self.on_trigger, 10
         )
 
-        self.camera_sub = self.create_subscription(
-            ROVCamera, self.camera_topic, self.camera_callback, 10
-        )
-        self.depth_sub = self.create_subscription(
-            ROVDepth, self.depth_topic, self.depth_callback, 10
-        )
-        self.trigger_sub = self.create_subscription(
-            Empty, self.trigger_topic, self.trigger_callback, 10
-        )
-
-        period = 1.0 / max(self.command_rate_hz, 1.0)
-        self.timer = self.create_timer(period, self.control_loop)
+        period = 1.0 / max(self.cfg.command_rate_hz, 1.0)
+        self.create_timer(period, self.tick)
 
         self.get_logger().info(
-            f'sauvc_qual ready: state={self.state.value} '
-            f'(trigger {self.trigger_topic} to start)'
+            f'sauvc_qual ready: state={self.mission.state.value} '
+            f'(trigger {self.cfg.trigger_topic} to start)'
         )
 
-        if bool(self.get_parameter('auto_start').value):
+        if self.cfg.auto_start:
             self.get_logger().warn('auto_start=true: starting without trigger')
-            self.start_mission()
+            self.mission.trigger(time.monotonic())
 
-    #------------------------------------------------------------- callbacks
-    def camera_callback(self, msg: ROVCamera):
-        self.last_detection_time = time.monotonic()
+    def _params(self):
+        """Declare every default once, then return a plain attribute object."""
+        self.declare_parameters('', list(DEFAULTS.items()))
+        return SimpleNamespace(**{
+            name: self.get_parameter(name).value for name in DEFAULTS
+        })
 
+    #------------------------------------------------------------ callbacks
+    def on_camera(self, msg):
         best = None
         for det in msg.detections:
-            if det.class_id != self.gate_class:
+            if det.class_id != self.cfg.gate_class:
                 continue
             if best is None or det.score > best.score:
                 best = det
         self.gate = best
+        self.gate_time = time.monotonic()
 
-    def depth_callback(self, msg: ROVDepth):
+    def on_depth(self, msg):
         self.depth = float(msg.depth)
 
-    def trigger_callback(self, msg: Empty):
-        if self.state in IDLE_STATES:
-            self.start_mission()
-        else:
-            self.abort_mission()
+    def on_trigger(self, _msg):
+        self.mission.trigger(time.monotonic())
 
-    #--------------------------------------------------------------- mission
-    def start_mission(self):
-        self.search_start_time = None
-        self.enter_state(State.ARM)
-        self.get_logger().warn('MISSION START')
-
-    def abort_mission(self):
-        self.enter_state(State.ABORT)
-        self.publish_idle()
-        self.get_logger().warn('MISSION ABORT -> neutral + disarm + MANUAL')
-
-    def finish_mission(self):
-        self.enter_state(State.DONE)
-        self.publish_idle()
-        self.get_logger().warn('MISSION DONE -> neutral + disarm + MANUAL')
-
-    def enter_state(self, state):
-        if state == self.state:
-            return
-        self.state = state
-        self.state_time = time.monotonic()
-
-        if state in (State.FORWARD_1, State.FORWARD_2):
-            self.search_start_time = self.state_time
-
-        extra = ''
-        if state == State.DIVE:
-            extra = f' target={self.target_depth:.2f} m'
-        elif state == State.SURFACE:
-            extra = f' target={self.surface_depth:.2f} m'
-        self.get_logger().info(f'STATE {state.value}{extra}')
-
-    #----------------------------------------------------------- control loop
-    def control_loop(self):
+    #----------------------------------------------------------------- loop
+    def tick(self):
         now = time.monotonic()
-        state = self.state
+        gate = None
+        if self._gate_fresh(now):
+            gate = Gate(self.gate.error_x_norm, self.gate.bbox_h)
+        cmd = self.mission.update(now, self.depth, gate)
+        self.control_pub.publish(self._to_msg(cmd))
 
-        if state in IDLE_STATES:
-            self.publish_idle()
-            return
-
-        surge = 0.0
-        heave = 0.0
-        yaw = 0.0
-        elapsed = now - self.state_time
-
-        if state == State.ARM:
-            if elapsed >= self.arm_time_s:
-                self.enter_state(State.DIVE)
-
-        elif state == State.DIVE:
-            heave = self.dive_heave
-            if self.depth is None:
-                self._warn_waiting_depth(now)
-            elif self.depth > self.target_depth:
-                self.get_logger().info(
-                    f'Depth {self.depth:.2f} m > {self.target_depth:.2f} m'
-                )
-                self.enter_state(State.SETTLE_1)
-
-        elif state in (State.SETTLE_1, State.SETTLE_2, State.SETTLE_3,
-                       State.SETTLE_4):
-            if elapsed >= self.settle_s:
-                self.enter_state(self._next_after_settle(state))
-
-        elif state in TRACK_STATES:
-            surge = self.surge
-            gate = self._fresh_gate(now)
-
-            if gate is not None:
-                yaw = self._yaw_from_error(gate.error_x_norm)
-
-                if gate.bbox_h >= self.pass_bbox_h:
-                    #Close enough: no need for a separate TRACK phase
-                    self._enter_pass(state)
-                elif state in (State.FORWARD_1, State.FORWARD_2):
-                    self.enter_state(self._track_state(state))
-            else:
-                self._warn_waiting_gate(now)
-
-            if self._search_expired(now):
-                self.get_logger().error(
-                    f'Gate not passed within {self.search_timeout_s:.0f} s '
-                    '(detection lost or gate never reached) -> surfacing'
-                )
-                self.enter_state(State.SURFACE)
-
-        elif state == State.PASS_1:
-            surge = self.surge
-            if elapsed >= self.pass_time_s:
-                self.enter_state(State.SETTLE_2)
-
-        elif state == State.UTURN:
-            yaw = self.uturn_yaw
-            if elapsed >= self.uturn_time_s:
-                self.enter_state(State.SETTLE_3)
-
-        elif state == State.PASS_2:
-            surge = self.surge
-            if elapsed >= self.pass_time_s:
-                self.enter_state(State.SETTLE_4)
-
-        elif state == State.SURFACE:
-            heave = self.surface_heave
-            if self.depth is None:
-                self._warn_waiting_depth(now)
-            elif self.depth <= self.surface_depth:
-                self.get_logger().info(f'Surfaced (depth {self.depth:.2f} m)')
-                self.finish_mission()
-                return
-
-        self.publish_command(surge=surge, heave=heave, yaw=yaw)
-
-    #-------------------------------------------------------------- helpers
-    def _track_state(self, forward_state):
-        return State.TRACK_1 if forward_state == State.FORWARD_1 else State.TRACK_2
-
-    def _enter_pass(self, state):
-        if state in (State.FORWARD_1, State.TRACK_1):
-            self.enter_state(State.PASS_1)
-        else:
-            self.enter_state(State.PASS_2)
-
-    def _next_after_settle(self, settle_state):
-        return {
-            State.SETTLE_1: State.FORWARD_1,
-            State.SETTLE_2: State.UTURN,
-            State.SETTLE_3: State.FORWARD_2,
-            State.SETTLE_4: State.SURFACE,
-        }[settle_state]
-
-    def _yaw_from_error(self, error_x_norm):
-        yaw = self.yaw_kp * float(error_x_norm)
-        return max(-self.yaw_limit, min(self.yaw_limit, yaw))
-
-    def _fresh_gate(self, now):
-        if self.gate is None or self.last_detection_time is None:
-            return None
-        if (now - self.last_detection_time) > self.detection_timeout_s:
-            return None
-        return self.gate
-
-    def _search_expired(self, now):
-        return (self.search_start_time is not None
-                and (now - self.search_start_time) > self.search_timeout_s)
-
-    def _warn_waiting_depth(self, now):
-        if now - self.depth_warn_time >= 5.0:
-            self.depth_warn_time = now
-            self.get_logger().warn('Waiting for depth on ' + self.depth_topic)
-
-    def _warn_waiting_gate(self, now):
-        if now - self.depth_warn_time >= 5.0:
-            self.depth_warn_time = now
-            self.get_logger().warn('No gate detected, going straight')
-
-    #------------------------------------------------------------ publishing
-    def publish_idle(self):
-        self._publish(arm=False, alt_hold=False)
-
-    def publish_command(self, surge, heave, yaw):
-        self._publish(
-            arm=True, alt_hold=True, surge=surge, heave=heave, yaw=yaw
+    def _gate_fresh(self, now):
+        return (
+            self.gate is not None
+            and self.gate_time is not None
+            and now - self.gate_time <= self.cfg.detection_timeout_s
         )
 
-    def _publish(self, arm, alt_hold, surge=0.0, heave=0.0, yaw=0.0):
+    #----------------------------------------------------------- publishing
+    @staticmethod
+    def _to_msg(cmd):
         msg = ROVControl()
-        msg.arm = bool(arm)
-        msg.alt_hold = bool(alt_hold)
-        msg.surge = float(surge)
-        msg.heave = float(heave)
-        msg.yaw = float(yaw)
-        self.control_pub.publish(msg)
+        msg.arm = bool(cmd.active)
+        msg.alt_hold = bool(cmd.active)
+        msg.surge = float(cmd.surge)
+        msg.heave = float(cmd.heave)
+        msg.yaw = float(cmd.yaw)
+        return msg
+
+    def stop(self):
+        """Neutral + disarm, sent on shutdown."""
+        self.control_pub.publish(ROVControl())
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = SauvcQualNode()
+    node = SauvcQual()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
-        node.publish_idle()
+        node.stop()
         node.destroy_node()
         rclpy.shutdown()
 

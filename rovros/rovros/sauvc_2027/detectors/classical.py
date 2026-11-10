@@ -81,7 +81,9 @@ class ClassicalGateDetector(Detector):
         for group in groups:
             x1 = int(group[0])
             x2 = int(group[-1])
-            rows = np.flatnonzero(np.count_nonzero(mask[:, x1:x2 + 1], axis=1) > 0)
+            rows = np.flatnonzero(
+                np.count_nonzero(mask[:, x1:x2 + 1], axis=1) > 0
+            )
             if rows.size == 0:
                 continue
 

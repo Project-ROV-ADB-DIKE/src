@@ -1,27 +1,21 @@
-"""sauvc_cam: SAUVC camera node (detection front-end).
-
-Image in  ->  ROVCamera out. The message carries the camera metadata plus one
-ROVDetection per object, so the qualification algorithm (sauvc_qual) never
-has to change when the detector changes.
+"""sauvc_cam: FPV image -> ROVCamera (detections) + debug image.
 
 Topics
     in   /sauvc/camera/image   sensor_msgs/Image
     out  /sauvc/detection      rov_msgs/ROVCamera
-    out  /sauvc/debug          sensor_msgs/Image, rgb8 (bbox + error line)
+    out  /sauvc/debug          sensor_msgs/Image, rgb8
 
-Backend selection (parameter model_path)
-    ""      classical HSV detector, no ML (used in simulation now)
-    "*.pt"  YOLO via Ultralytics (phase 2, not implemented yet)
+Detector (parameter model_path)
+    ""      classical HSV gate detector, no ML
+    "*.pt"  YOLO (phase 2; logs an error and falls back to HSV for now)
 
 Mode
-    camera  no detection: ROVCamera.mode="camera", detection_active=false
-    auv     run the detector: mode="auv", detection_active=true
-
-Run:
-    ros2 run rovros sauvc_cam --ros-args --params-file <share>/config/sauvc.yaml
+    camera  metadata only, detection_active=false
+    auv     run the detector, detection_active=true
 """
 
 import time
+from types import SimpleNamespace
 
 import cv2
 import rclpy
@@ -35,97 +29,87 @@ from rov_msgs.msg import ROVCamera, ROVDetection
 from .detectors.base import Detection
 from .detectors.classical import ClassicalGateDetector
 
-#Fallback smoothing factor when the parameter is not set
-DEFAULT_SMOOTH_ALPHA = 0.5
+#Parameter defaults; names must match config/sauvc.yaml
+DEFAULTS = {
+    'image_topic': '/sauvc/camera/image',
+    'detection_topic': '/sauvc/detection',
+    'debug_topic': '/sauvc/debug',
+    'mode': 'auv',              #camera | auv
+    'model_path': '',           #'' = HSV, *.pt = YOLO (phase 2)
+    'class_names': ['gate'],
+    'hsv_min': [8, 120, 120],
+    'hsv_max': [25, 255, 255],
+    'min_post_height_px': 12,
+    'max_gap_px': 2,
+    'smooth_alpha': 0.5,        #0 = no smoothing, 1 = raw measurement
+    'publish_debug': True,
+}
 
 
-class SauvcCamNode(Node):
+class SauvcCam(Node):
 
     def __init__(self):
         super().__init__('sauvc_cam')
+        self.cfg = self._params()
 
-        #-------------------------------------------------------------- params
-        self.declare_parameter('image_topic', '/sauvc/camera/image')
-        self.declare_parameter('detection_topic', '/sauvc/detection')
-        self.declare_parameter('debug_topic', '/sauvc/debug')
-
-        self.declare_parameter('mode', 'auv')
-
-        #Empty = classical detector; a .pt path selects YOLO (phase 2)
-        self.declare_parameter('model_path', '')
-        self.declare_parameter('class_names', ['gate'])
-
-        #Classical detector parameters
-        self.declare_parameter('hsv_min', [8, 120, 120])
-        self.declare_parameter('hsv_max', [25, 255, 255])
-        self.declare_parameter('min_post_height_px', 12)
-        self.declare_parameter('max_gap_px', 2)
-
-        #0.0 = no smoothing, 1.0 = trust the new measurement only
-        self.declare_parameter('smooth_alpha', DEFAULT_SMOOTH_ALPHA)
-        self.declare_parameter('publish_debug', True)
-
-        self.image_topic = self.get_parameter('image_topic').value
-        self.detection_topic = self.get_parameter('detection_topic').value
-        self.debug_topic = self.get_parameter('debug_topic').value
-
-        self.mode = str(self.get_parameter('mode').value).lower()
+        self.mode = self.cfg.mode.lower()
         if self.mode not in ('camera', 'auv'):
             self.get_logger().error(
-                f"Unknown mode '{self.mode}', falling back to 'camera' "
+                f"Unknown mode '{self.cfg.mode}', using 'camera' "
                 '(valid: camera, auv)'
             )
             self.mode = 'camera'
 
-        self.smooth_alpha = float(self.get_parameter('smooth_alpha').value)
-        self.publish_debug = bool(self.get_parameter('publish_debug').value)
-
         self.detector = self._make_detector()
-        self.detector_name = self.detector.name
-
-        #------------------------------------------------------------ ROS I/O
         self.bridge = CvBridge()
+
         self.detection_pub = self.create_publisher(
-            ROVCamera, self.detection_topic, 10
+            ROVCamera, self.cfg.detection_topic, 10
         )
-        self.debug_pub = self.create_publisher(Image, self.debug_topic, 2)
+        self.debug_pub = self.create_publisher(Image, self.cfg.debug_topic, 2)
 
         #Depth 1: drop stale frames instead of queueing them
-        image_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.image_sub = self.create_subscription(
-            Image, self.image_topic, self.image_callback, image_qos
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(
+            Image, self.cfg.image_topic, self.on_image, qos
         )
 
-        #EMA state (None = nothing detected in the previous frame)
-        self._smooth = None
+        self._ema = None
         self._fps = 0.0
-        self._last_frame_time = None
+        self._last_frame = None
 
         self.get_logger().info(
-            f'sauvc_cam ready: mode={self.mode}, detector={self.detector_name}, '
-            f'image={self.image_topic}, out={self.detection_topic}'
+            f'sauvc_cam ready: mode={self.mode}, '
+            f'detector={self.detector.name}, '
+            f'image={self.cfg.image_topic}, out={self.cfg.detection_topic}'
         )
 
-    #----------------------------------------------------------------- setup
+    def _params(self):
+        """Declare every default once, then return a plain attribute object."""
+        self.declare_parameters('', list(DEFAULTS.items()))
+        return SimpleNamespace(**{
+            name: self.get_parameter(name).value for name in DEFAULTS
+        })
+
+    #-------------------------------------------------------------- backend
     def _make_detector(self):
-        model_path = str(self.get_parameter('model_path').value or '').strip()
-        if model_path:
-            #Phase 2: replace this branch with YoloDetector(model_path, ...)
+        if self.cfg.model_path:
+            #Phase 2: replace with YoloDetector(self.cfg.model_path, ...)
             self.get_logger().error(
-                f'model_path is set ({model_path}) but the YOLO backend is not '
-                'implemented yet; using the classical detector for now'
+                f'model_path is set ({self.cfg.model_path}) but the YOLO '
+                'backend is not implemented yet; using HSV for now'
             )
 
         return ClassicalGateDetector(
-            hsv_min=self.get_parameter('hsv_min').value,
-            hsv_max=self.get_parameter('hsv_max').value,
-            min_post_height_px=self.get_parameter('min_post_height_px').value,
-            max_gap_px=self.get_parameter('max_gap_px').value,
-            class_id=self.get_parameter('class_names').value[0],
+            hsv_min=self.cfg.hsv_min,
+            hsv_max=self.cfg.hsv_max,
+            min_post_height_px=self.cfg.min_post_height_px,
+            max_gap_px=self.cfg.max_gap_px,
+            class_id=self.cfg.class_names[0],
         )
 
-    #-------------------------------------------------------------- callback
-    def image_callback(self, msg: Image):
+    #------------------------------------------------------------- callback
+    def on_image(self, msg):
         try:
             frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         except Exception as exc:  # noqa: BLE001 - keep the node alive
@@ -135,40 +119,41 @@ class SauvcCamNode(Node):
         height, width = frame.shape[:2]
         self._update_fps()
 
+        detections = []
         if self.mode == 'auv':
-            detections = self._smooth_detections(self.detector.detect(frame))
-        else:
-            detections = []
+            detections = self._smoothed(self.detector.detect(frame))
 
         self.detection_pub.publish(
-            self._make_message(msg, width, height, detections)
+            self._message(msg.header, width, height, detections)
         )
 
-        if self.publish_debug:
+        if self.cfg.publish_debug:
             #rgb8 (not bgr8) so the image can also be bridged into Gazebo:
             #gz.msgs.Image has no usable encoding field in this build, so
             #Gazebo interprets the bytes as RGB. rqt_image_view honours the
             #ROS encoding either way.
-            debug = cv2.cvtColor(
-                self._draw_debug(frame, detections), cv2.COLOR_BGR2RGB
+            status = (
+                f'{self.mode} | {self.detector.name} | {self._fps:.1f} fps | '
+                f'{len(detections)} det'
             )
-            self.debug_pub.publish(
-                self.bridge.cv2_to_imgmsg(debug, encoding='rgb8')
-            )
+            debug = draw_debug(frame, detections, status)
+            self.debug_pub.publish(self.bridge.cv2_to_imgmsg(
+                cv2.cvtColor(debug, cv2.COLOR_BGR2RGB), encoding='rgb8'
+            ))
 
-    #---------------------------------------------------------- message build
-    def _make_message(self, image_msg, width, height, detections):
+    #--------------------------------------------------------------- message
+    def _message(self, header, width, height, detections):
         out = ROVCamera()
-        out.header = image_msg.header
+        out.header = header
         out.mode = self.mode
-        out.detection_active = (self.mode == 'auv')
-        out.detector = self.detector_name
+        out.detection_active = self.mode == 'auv'
+        out.detector = self.detector.name
         out.image_width = int(width)
         out.image_height = int(height)
         out.fps = float(self._fps)
         out.encoding = 'bgr8'
 
-        center_u = width / 2.0
+        centre = width / 2.0
         for det in detections:
             item = ROVDetection()
             item.class_id = det.class_id
@@ -176,102 +161,98 @@ class SauvcCamNode(Node):
             item.bbox_h = float(det.height)
             item.center_x = float(det.center_x)
             item.center_y = float(det.center_y)
-            item.error_x = float(det.center_x - center_u)
-            item.error_x_norm = float(item.error_x / center_u)
+            item.error_x = float(det.center_x - centre)
+            item.error_x_norm = float(item.error_x / centre)
             item.score = float(det.score)
             out.detections.append(item)
 
         return out
 
     #------------------------------------------------------------- smoothing
-    def _smooth_detections(self, detections):
+    def _smoothed(self, detections):
         """EMA on the box geometry so the yaw command does not jitter."""
         if not detections:
-            self._smooth = None
+            self._ema = None
             return []
 
         det = detections[0]
-        alpha = min(max(self.smooth_alpha, 0.0), 1.0)
+        alpha = min(max(self.cfg.smooth_alpha, 0.0), 1.0)
+        current = (det.x1, det.y1, det.x2, det.y2)
 
-        if self._smooth is None or alpha == 0.0:
-            self._smooth = [det.x1, det.y1, det.x2, det.y2]
+        if self._ema is None or alpha == 0.0:
+            self._ema = list(current)
             return detections
 
-        prev = self._smooth
-        self._smooth = [
-            alpha * det.x1 + (1.0 - alpha) * prev[0],
-            alpha * det.y1 + (1.0 - alpha) * prev[1],
-            alpha * det.x2 + (1.0 - alpha) * prev[2],
-            alpha * det.y2 + (1.0 - alpha) * prev[3],
+        self._ema = [
+            alpha * new + (1.0 - alpha) * old
+            for new, old in zip(current, self._ema)
         ]
-
         smooth = Detection(
             class_id=det.class_id,
-            x1=self._smooth[0],
-            y1=self._smooth[1],
-            x2=self._smooth[2],
-            y2=self._smooth[3],
+            x1=self._ema[0],
+            y1=self._ema[1],
+            x2=self._ema[2],
+            y2=self._ema[3],
             score=det.score,
         )
         return [smooth] + detections[1:]
 
-    #----------------------------------------------------------- debug image
-    def _draw_debug(self, frame, detections):
-        canvas = frame.copy()
-        height, width = canvas.shape[:2]
-
-        #Camera center reference
-        cv2.line(
-            canvas, (width // 2, 0), (width // 2, height),
-            (255, 255, 255), 1
-        )
-
-        for det in detections:
-            x1, y1 = int(round(det.x1)), int(round(det.y1))
-            x2, y2 = int(round(det.x2)), int(round(det.y2))
-            cv2.rectangle(canvas, (x1, y1), (x2, y2), (0, 255, 0), 2)
-
-            cx, cy = int(round(det.center_x)), int(round(det.center_y))
-            cv2.circle(canvas, (cx, cy), 4, (0, 0, 255), -1)
-            cv2.line(canvas, (width // 2, cy), (cx, cy), (0, 255, 255), 1)
-
-            error_x = det.center_x - width / 2.0
-            label = (
-                f'{det.class_id} err={error_x:+.0f}px '
-                f'{det.width:.0f}x{det.height:.0f}px'
-            )
-            cv2.putText(
-                canvas, label, (x1, max(y1 - 8, 14)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA
-            )
-
-        status = (
-            f'{self.mode} | {self.detector_name} | {self._fps:.1f} fps | '
-            f'{len(detections)} det'
-        )
-        cv2.putText(
-            canvas, status, (10, height - 12),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA
-        )
-
-        return canvas
-
-    #-------------------------------------------------------------- helpers
+    #------------------------------------------------------------------- fps
     def _update_fps(self):
         now = time.monotonic()
-        if self._last_frame_time is not None:
-            dt = now - self._last_frame_time
+        if self._last_frame is not None:
+            dt = now - self._last_frame
             if dt > 0.0:
                 instant = 1.0 / dt
                 self._fps = instant if self._fps == 0.0 else (
                     0.9 * self._fps + 0.1 * instant
                 )
-        self._last_frame_time = now
+        self._last_frame = now
+
+
+#-------------------------------------------------------------- debug image
+GREEN = (0, 255, 0)
+RED = (0, 0, 255)
+YELLOW = (0, 255, 255)
+WHITE = (255, 255, 255)
+
+
+def draw_debug(frame, detections, status):
+    """Return a copy of `frame` (BGR) with boxes, error line and status."""
+    canvas = frame.copy()
+    height, width = canvas.shape[:2]
+    centre = width // 2
+
+    cv2.line(canvas, (centre, 0), (centre, height), WHITE, 1)
+
+    for det in detections:
+        x1, y1 = int(round(det.x1)), int(round(det.y1))
+        x2, y2 = int(round(det.x2)), int(round(det.y2))
+        cx, cy = int(round(det.center_x)), int(round(det.center_y))
+
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), GREEN, 2)
+        cv2.circle(canvas, (cx, cy), 4, RED, -1)
+        cv2.line(canvas, (centre, cy), (cx, cy), YELLOW, 1)
+
+        label = (
+            f'{det.class_id} err={det.center_x - centre:+.0f}px '
+            f'{det.width:.0f}x{det.height:.0f}px'
+        )
+        cv2.putText(
+            canvas, label, (x1, max(y1 - 8, 14)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.45, GREEN, 1, cv2.LINE_AA
+        )
+
+    cv2.putText(
+        canvas, status, (10, height - 12),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.5, YELLOW, 1, cv2.LINE_AA
+    )
+    return canvas
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = SauvcCamNode()
+    node = SauvcCam()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
