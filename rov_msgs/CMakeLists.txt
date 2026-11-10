@@ -28,11 +28,15 @@ endif()
 
 
 find_package(rosidl_default_generators REQUIRED)
+find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ROVAttitude.msg"
   "msg/ROVControl.msg"
   "msg/ROVDepth.msg"
+  "msg/ROVCamera.msg"
+  "msg/ROVDetection.msg"
+  DEPENDENCIES std_msgs
 )
 
 ament_export_dependencies(rosidl_default_runtime)
