@@ -1,301 +1,241 @@
 # ADB ROV — ROS 2 Workspace
 
-Workspace [ROS 2 Humble](https://docs.ros.org/en/humble/) untuk **ROV (Remotely Operated Vehicle)** tim **Project ROV ADB DIKE**.
+Workspace [ROS 2 Humble](https://docs.ros.org/en/humble/) untuk ROV tim
+**Project ROV ADB DIKE**. Semua node berjalan di **Jetson**; PC operator hanya
+mengirim perintah UDP dan menerima video.
 
-Workspace ini menjembatani **PC operator** dan **Pixhawk** di dalam ROV: menerima
-perintah joystick/keyboard lewat UDP (JSON), mengubahnya menjadi **RC override
-MAVLink**, membaca **attitude** dan **kedalaman**, serta menahan ROV tetap aman
-lewat **failsafe berlapis**. Semua node berjalan di **Jetson**; PC operator hanya
-mengirim paket UDP.
+Repo: <https://github.com/Project-ROV-ADB-DIKE/src>
 
----
-
-## Arsitektur singkat
+## Arsitektur
 
 ```
-PC operator ── JSON/UDP :5005 (joystick), :5006 (keyboard) ──► Jetson
-Jetson      ── joyudp/keyboard → failsafe → control ──► MAVLink ──► Pixhawk
-            ── att/depth/rolltrig/videosubmission ──► topik /rov/*
-mavlink-routerd: /dev/ttyACM0 (57600) → TCP 14550–14553
+PC operator ── JSON/UDP :5005 (joystick) / :5006 (keyboard) ──► Jetson
+Jetson ── joyudp/keyboard → failsafe → control ──► MAVLink ──► Pixhawk
+       ── att / depth / rolltrig / videosubmission / sauvc ──► topik /rov/*
+mavlink-routerd: /dev/ttyACM0 @57600 → TCP 14550–14553
 ```
-
-Pixhawk hanya punya satu port serial, sedangkan empat pihak perlu bicara
-dengannya. `mavlink-routerd` membuka serial sekali lalu memecahnya:
 
 | Port | Dipakai | Fungsi |
 |---|---|---|
-| `14550` | QGroundControl | monitoring & kalibrasi |
-| `14551` | `control_node` | RC override, ARM, ganti mode |
-| `14552` | `depth_node` | `SCALED_PRESSURE2` |
-| `14553` | `att_node` | `ATTITUDE` |
+| 14550 | QGroundControl | monitoring, kalibrasi |
+| 14551 | `control_node` | RC override, ARM, ganti mode |
+| 14552 | `depth_node` | `SCALED_PRESSURE2` |
+| 14553 | `att_node` | `ATTITUDE` |
 
-## Struktur repository
+## Struktur
 
 ```
-src/
-├── rov_msgs/                     # Package message kustom (ament_cmake)
-│   ├── CMakeLists.txt
-│   ├── package.xml
-│   └── msg/
-│       ├── ROVAttitude.msg       # roll, pitch, yaw (derajat)
-│       ├── ROVControl.msg        # perintah gerak + tombol + status
-│       └── ROVDepth.msg          # depth (m), pressure (Pa)
-│
-├── rovros/                       # Semua node Python (ament_python)
-│   ├── package.xml
-│   ├── setup.py                  # daftar entry point executable
-│   └── rovros/
-│       ├── rov_joyudp.py          # joyudp_node          — penerima joystick UDP
-│       ├── rov_keyboardudp.py     # keyboard_node        — penerima keyboard UDP
-│       ├── rov_failsafe.py        # failsafe_node        — penggabung input + watchdog
-│       ├── rov_control.py         # control_node         — MAVLink → Pixhawk
-│       ├── rov_att.py             # att_node             — attitude dari Pixhawk
-│       ├── rov_depth.py           # depth_node           — kedalaman dari Pixhawk
-│       ├── rov_camera.py          # camera_node          — preview kamera OpenCV
-│       ├── rov_rolltrig.py        # rolltrig_node        — deteksi kemiringan → trigger misi
-│       └── rov_videosubmission.py # videosubmission_node — urutan fase misi AUV
-│
-├── rov_startup/                  # Launch files (ament_python)
-│   ├── package.xml
-│   ├── setup.py
-│   └── launch/
-│       ├── rov_joystick.launch.py        # mode joystick (lengkap)
-│       ├── rov_keyboard.launch.py        # mode keyboard (lengkap)
-│       ├── rov_startup.launch.py         # template lama (lihat Known Issues)
-│       └── rov_videosubmission.launch.py # mode misi AUV tanpa operator
-│
-└── scripts/
-    ├── script_mavrouter.sh              # Menjalankan mavlink-routerd + cek prasyarat
-    ├── rov_joy_sendudp_windows.py       # pengirim UDP joystick dari PC operator (pygame)
-    └── rov_keyboard_sendudp_windows.py  # pengirim UDP keyboard dari PC operator (pygame)
+rov_msgs/      message kustom
+rovros/        node Python + config/sauvc.yaml
+rov_startup/   launch file
+scripts/       mavrouter + pengirim UDP Windows
 ```
 
-## Prasyarat
+## Prasyarat dan instalasi
 
-- **Jetson** Ubuntu 22.04, Pixhawk via USB (`/dev/ttyACM0` @ 57600), kamera USB (`/dev/video0`)
-- **PC operator**: joystick + keyboard, satu jaringan dengan Jetson
-- ROS 2 Humble, `mavlink-router`, Python 3.10
+Ikuti dokumentasi resmi tiap komponen. Repo ini tidak menyalin ulang langkah
+instalasinya.
+
+| Komponen | Dokumentasi resmi |
+|---|---|
+| ROS 2 Humble | <https://docs.ros.org/en/humble/Installation.html> |
+| mavlink-router | <https://github.com/mavlink-router/mavlink-router> |
+| pymavlink | <https://github.com/ArduPilot/pymavlink> |
+| OpenCV | <https://docs.opencv.org/4.x/d7/d9f/tutorial_linux_install.html> |
+| cv_bridge | <https://github.com/ros-perception/vision_opencv> |
+| pygame (PC operator) | <https://www.pygame.org/wiki/GettingStarted> |
+
+Hardware: Jetson (Ubuntu 22.04), Pixhawk via USB `/dev/ttyACM0` @57600, kamera
+USB `/dev/video0`, serta joystick/keyboard di PC operator. Pastikan user punya
+akses ke `/dev/ttyACM0` (grup `dialout`).
+
+## Build
 
 ```bash
-# Jetson / onboard
-sudo apt install -y python3-pymavlink python3-opencv python3-numpy mavlink-router
-sudo usermod -aG dialout $USER   # sekali saja, lalu logout
-
-# PC operator (Windows), untuk script pengirim UDP
-pip install pygame
-```
-
-## Instalasi
-
-```bash
-mkdir -p ~/rovros2_ws/src
-cd ~/rovros2_ws/src
+mkdir -p ~/rovros2_ws/src && cd ~/rovros2_ws/src
 git clone https://github.com/Project-ROV-ADB-DIKE/src.git .
-
 cd ~/rovros2_ws
 source /opt/ros/humble/setup.bash
-sudo rosdep init && rosdep update          # sekali saja
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
-source install/setup.bash                  # ulangi di setiap terminal baru
-```
-
-Verifikasi:
-
-```bash
-ros2 pkg list | grep rov                   # rov_msgs, rovros, rov_startup
-ros2 interface show rov_msgs/msg/ROVControl
+source install/setup.bash
 ```
 
 ## Menjalankan
 
 Urutannya penting: **router dulu, baru node ROS**.
 
-### 1. MAVLink router (terminal 1)
+### 1. MAVLink router
 
 ```bash
-cd ~/rovros2_ws/src
-./scripts/script_mavrouter.sh
+cd ~/rovros2_ws/src && ./scripts/script_mavrouter.sh
 ```
 
-Script mengecek instalasi router, keberadaan `/dev/ttyACM0`, permission device,
-lalu menjalankan router dengan 4 endpoint. Jika muncul "mavlink-routerd sudah
-berjalan":
+Kalau muncul "sudah berjalan":
+`sudo systemctl stop mavlink-router.service`.
 
-```bash
-sudo systemctl stop mavlink-router.service   # atau: sudo pkill mavlink-routerd
-```
-
-### 2. Node ROS (terminal 2, sudah di-source)
+### 2. Fungsi dasar ROV — keyboard / joystick
 
 | Mode | Perintah |
 |---|---|
-| Joystick | `ros2 launch rov_startup rov_joystick.launch.py` |
 | Keyboard | `ros2 launch rov_startup rov_keyboard.launch.py` |
-| AUV / video submission | `ros2 launch rov_startup rov_videosubmission.launch.py` |
+| Joystick | `ros2 launch rov_startup rov_joystick.launch.py` |
 
-- **Joystick/keyboard** menjalankan penerima input, `failsafe_node`,
-  `control_node`, `att_node`, `depth_node`, dan `camera_node`.
-- **Video submission** menjalankan `control_node`, `att_node`, `depth_node`,
-  `rolltrig_node`, dan `videosubmission_node`. `failsafe_node` **tidak**
-  dijalankan karena menulis ke topik yang sama dengan node misi.
+Keduanya menjalankan penerima input, `failsafe_node`, `control_node`,
+`att_node`, `depth_node`, dan `camera_node`. Kalau Jetson headless, comment
+blok `camera_node` di launch file.
 
-> **Jetson headless:** `camera_node` akan gagal membuka jendela OpenCV. Comment
-> node tersebut di launch file, atau jalankan node lain secara manual.
-
-`control_node` mencetak status tiap detik:
-
-```
-[ROV] MODE=MANUAL | ARM=DISARMED | FAILSAFE=ACTIVE | LINK=ok
-```
-
-`FAILSAFE=ACTIVE` normal selama belum ada input pertama.
-
-### 3. Input dari PC operator
-
-Payload JSON sama untuk joystick dan keyboard; pembedanya hanya flag
-`*_present`:
-
-```json
-{"surge":0.5,"sway":0,"heave":0,"yaw":0,
- "arm_button":false,"alt_hold_button":false,"grip_button":false,
- "joystick_present":true}
-```
-
-Script siap pakai di PC operator (sesuaikan `UDP_IP` dengan IP Jetson):
+Di PC operator, sesuaikan `UDP_IP` di dalam script dengan IP Jetson:
 
 ```bash
-python scripts/rov_joy_sendudp_windows.py       # joystick → UDP :5005
-python scripts/rov_keyboard_sendudp_windows.py  # keyboard → UDP :5006
+python scripts/rov_keyboard_sendudp_windows.py   #:5006
+python scripts/rov_joy_sendudp_windows.py        #:5005
 ```
 
-> Kirim terus-menerus (20–50 Hz). `failsafe_node` menganggap input hilang setelah
-> **0,5 detik**, lalu ROV langsung netral + disarm.
+Kontrol keyboard: `W/S` surge, `A/D` sway, `↑/↓` heave, `←/→` yaw, `J` arm,
+`K` alt hold, `L` grip. Input harus dikirim terus-menerus; hilang >0,5 detik
+maka ROV netral + disarm.
 
-### 4. Mode video submission (AUV)
+### 3. Trigger AUV Mission
 
-Misi berjalan tanpa joystick, keyboard, maupun WiFi. Trigger: miringkan ROV ke
-kanan **> 50°** selama **0,4 detik**. Misi berjalan mengikuti tabel `PHASES` (ARM → DIVE → FORWARD → TURN → BACK →
-STOP) dengan `ALT_HOLD`; trigger lagi saat misi berjalan berarti **abort**
-(netral + disarm + MANUAL).
+Misi AUV tanpa link: menyelam, maju, belok 180° searah jarum jam, kembali,
+berhenti.
 
 ```bash
-# uji tanpa air (thruster dimatikan): picu misi manual
+ros2 launch rov_startup rov_videosubmission.launch.py
+```
+
+| Hal | Nilai |
+|---|---|
+| Trigger | roll kanan > 50° ditahan 0,4 detik |
+| Abort | trigger lagi saat misi berjalan |
+| Durasi | 26,5 detik (`WAIT` 4 s + 5 fase + 3 jeda + `STOP`) |
+| Mode | `ALT_HOLD` saat bergerak, `MANUAL` saat diam/abort/selesai |
+
+Fase dan durasinya ada di tabel `PHASES` pada `rov_videosubmission.py`.
+
+Uji tanpa air (thruster dimatikan):
+
+```bash
 ros2 topic pub --once /rov/mission/trigger std_msgs/msg/Empty "{}"
-
-# pantau perintah yang dikirim ke Pixhawk
 ros2 topic echo /rov/control/command
 ```
 
-Detail desain, tabel fase, dan hasil uji ada di
-[`PROGRES_03112026.md`](PROGRES_03112026.md).
+Launch ini **tidak** menjalankan `failsafe_node`, karena sama-sama menulis ke
+`/rov/control/command`.
+
+### 4. Misi kualifikasi SAUVC
+
+`sauvc_cam` mendeteksi gate dari gambar, `sauvc_qual` menjalankan state machine
+kualifikasi:
+
+```
+ARM → DIVE → FORWARD/TRACK → PASS → U-turn → ulangi → SURFACE → DONE
+```
+
+Parameter ada di `rovros/config/sauvc.yaml`.
+
+Simulasi Gazebo:
+
+```bash
+ros2 launch rov_startup sauvc_qual_sim.launch.py
+ros2 launch rov_startup sauvc_qual_sim.launch.py show_debug:=true
+```
+
+Argumen: `world`, `model`, `use_rolltrig`, `show_debug`, `start_drivers`.
+
+Di robot asli, jalankan node-nya manual dari root workspace. Diperlukan
+publisher gambar ke `/sauvc/camera/image`:
+
+```bash
+ros2 run rovros sauvc_cam --ros-args --params-file src/rovros/config/sauvc.yaml
+ros2 run rovros sauvc_qual --ros-args --params-file src/rovros/config/sauvc.yaml
+```
+
+Trigger sama: satu `Empty` ke `/rov/mission/trigger`, atau set
+`auto_start: true`.
 
 ## Node dan topik
 
-| Node (executable) | Subscribe | Publish |
-|---|---|---|
-| `joyudp_node` | UDP `:5005` | `/rov/input/joystick` |
-| `keyboard_node` | UDP `:5006` | `/rov/input/keyboard` |
-| `failsafe_node` | `/rov/input/joystick`, `/rov/input/keyboard` | `/rov/control/command` |
-| `control_node` | `/rov/control/command` | MAVLink `:14551` |
-| `att_node` | MAVLink `:14553` | `/rov/sensor/attitude` (10 Hz) |
-| `depth_node` | MAVLink `:14552` | `/rov/sensor/depth` (10 Hz) |
-| `rolltrig_node` | `/rov/sensor/attitude` | `/rov/mission/trigger` |
-| `videosubmission_node` | `/rov/mission/trigger` | `/rov/control/command` (20 Hz) |
-| `camera_node` | kamera V4L2 | jendela OpenCV |
+| Node | Fungsi | Subscribe | Publish |
+|---|---|---|---|
+| `control_node` | command → MAVLink | `/rov/control/command` | MAVLink :14551 |
+| `att_node` | attitude | MAVLink :14553 | `/rov/sensor/attitude` |
+| `depth_node` | kedalaman | MAVLink :14552 | `/rov/sensor/depth` |
+| `joyudp_node` | input joystick | UDP :5005 | `/rov/input/joystick` |
+| `keyboard_node` | input keyboard | UDP :5006 | `/rov/input/keyboard` |
+| `failsafe_node` | gabung input + watchdog | kedua input | `/rov/control/command` |
+| `camera_node` | preview kamera | kamera V4L2 | jendela OpenCV |
+| `rolltrig_node` | trigger roll | `/rov/sensor/attitude` | `/rov/mission/trigger` |
+| `videosubmission_node` | misi AUV | `/rov/mission/trigger` | `/rov/control/command` |
+| `sauvc_cam` | deteksi gate | `/sauvc/camera/image` | `/sauvc/detection`, `/sauvc/debug` |
+| `sauvc_qual` | misi kualifikasi | deteksi, depth, trigger | `/rov/control/command` |
 
 ### Message
 
-- **`ROVControl`** — `surge sway heave roll pitch yaw grip` (`float32`, -1.0…+1.0),
-  `arm alt_hold` (`bool`), plus field mentah `*_present` dan `*_button`.
-  Operator hanya mengirim `*_button`; `failsafe_node` yang mengubahnya menjadi
-  toggle, sehingga tombol tertahan tidak membuat state berganti terus.
-- **`ROVAttitude`** — `roll pitch yaw` dalam derajat (dikonversi dari radian).
-- **`ROVDepth`** — `depth` (m) dan `pressure` (Pa). Nol depth = posisi saat
-  `depth_node` pertama start, jadi nyalakan ROV di permukaan air.
+| Message | Isi |
+|---|---|
+| `ROVControl` | `surge sway heave roll pitch yaw grip` (-1…+1), `arm`, `alt_hold`, field mentah `*_present` / `*_button` |
+| `ROVAttitude` | `roll pitch yaw` dalam derajat |
+| `ROVDepth` | `depth` (m), `pressure` (Pa) |
+| `ROVCamera` | metadata frame + `ROVDetection[]` |
+| `ROVDetection` | `class_id`, bbox, `error_x`, `error_x_norm`, `score` |
 
-### Pemetaan kanal RC (`control_node`)
+Operator hanya mengirim `*_button`; `failsafe_node` yang mengubahnya menjadi
+toggle, sehingga tombol tertahan tidak membuat state berganti terus.
+
+### Kanal RC
 
 | Kanal | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
-| Field | `roll` | `pitch` | `heave` | `yaw` | `surge` | `sway` | `grip` |
-| PWM | 1160–1840 | 1160–1840 | 1160–1840 | 1160–1840 | 1160–1840 | 1160–1840 | 1000–2000 |
+| Field | roll | pitch | heave | yaw | surge | sway | grip |
 
-Netral `1500`. Kanal 8–18 diisi `65535` (diabaikan). Rentang gerak sengaja
-dibatasi ±85% agar tidak menabrak batas ESC/servo; gripper memakai rentang penuh.
+PWM gerak 1160–1840 (netral 1500), gripper 1000–2000. Kanal 8–18 diisi `65535`.
 
 ## Failsafe
 
-| # | Lapis | Lokasi | Trigger | Aksi |
-|---|---|---|---|---|
-| 1 | Input watchdog | `failsafe_node` | tidak ada input 0,5 s | netral + reset toggle |
-| 2 | Command watchdog | `control_node` | tidak ada command 0,5 s | PWM netral + disarm + MANUAL |
-| 3 | Link watchdog | `control_node` | tidak ada heartbeat 3 s | `LINK=LOST` + disarm |
-| 4 | Safe shutdown | `control_node` | Ctrl+C | netral + disarm |
+| Lapis | Lokasi | Kondisi | Aksi |
+|---|---|---|---|
+| Input | `failsafe_node` | tanpa input 0,5 s | netral + reset toggle |
+| Command | `control_node` | tanpa command 0,5 s | netral + disarm + MANUAL |
+| Link | `control_node` | tanpa heartbeat 3 s | `LINK=LOST` + disarm |
+| Shutdown | `control_node` | Ctrl+C | netral + disarm |
 
-Prioritas input: **joystick → keyboard → failsafe**. Saat failsafe, `arm`,
-`alt_hold`, dan `grip` di-reset agar tidak ada state yang tertinggal.
+Prioritas input: **joystick → keyboard → failsafe**.
 
 ## Konfigurasi
 
-Nilai berikut di-hardcode sebagai konstanta di source. Ubah lalu rebuild; dengan
-`--symlink-install`, perubahan file Python cukup restart node.
-
-| File | Konstanta penting |
+| Yang diubah | Lokasi |
 |---|---|
-| `rov_control.py` | `PWM_MIN/MAX` 1160/1840, `COMMAND_TIMEOUT` 0,5 s, `HEARTBEAT_TIMEOUT` 3 s |
-| `rov_failsafe.py` | `TIMEOUT` 0,5 s |
-| `rov_joyudp.py` / `rov_keyboardudp.py` | `UDP_PORT` 5005 / 5006 |
-| `rov_camera.py` | `CAMERA_INDEX` 0, 1920×1080 @ 30 FPS |
-| `rov_depth.py` | `WATER_DENSITY` 1025 kg/m³, `GRAVITY` 9,81 m/s² |
-| `rov_rolltrig.py` | `TRIGGER_ANGLE` 50°, `MIN_HOLD_TIME` 0,4 s |
-| `rov_videosubmission.py` | tabel `PHASES` (durasi & tenaga per fase) |
-| `script_mavrouter.sh` | `DEVICE` `/dev/ttyACM0`, `BAUD` 57600, port 14550–14553 |
+| Fase, durasi, dan tenaga misi AUV | tabel `PHASES` di `rovros/rovros/rov_videosubmission.py` |
+| Kedalaman, waktu, gain SAUVC | `rovros/config/sauvc.yaml` |
+| PWM, timeout, port UDP | konstanta di source node masing-masing |
 
-> Jika port endpoint diubah di script router, sesuaikan juga string koneksi di
-> `rov_control.py`, `rov_depth.py`, dan `rov_att.py`.
+Dengan `--symlink-install`, perubahan file Python cukup restart node. File
+YAML dibaca saat node start, jadi restart juga diperlukan.
 
 ## Troubleshooting
 
 | Gejala | Solusi |
 |---|---|
-| `mavlink-routerd belum terinstall` | `sudo apt install mavlink-router` |
-| Pixhawk `/dev/ttyACM0` tidak terdeteksi | cek `ls /dev/ttyACM*`, sesuaikan `DEVICE` |
-| `mavlink-routerd sudah berjalan` | `sudo systemctl stop mavlink-router.service` |
-| `Waiting for Pixhawk heartbeat...` | router belum jalan atau port `14551` salah |
-| `FAILSAFE=ACTIVE` terus-menerus | belum ada paket input; kirim JSON ≥ 20 Hz |
-| `Invalid JSON received` | payload bukan JSON valid satu baris |
-| `LINK=LOST` | kabel serial terputus; restart router + `control_node` |
-| `Cannot open camera` | cek `ls /dev/video*`, sesuaikan `CAMERA_INDEX` |
+| Pixhawk tidak terdeteksi | cek `ls /dev/ttyACM*`, sesuaikan `DEVICE` |
+| `Waiting for Pixhawk heartbeat` | router belum jalan |
+| `FAILSAFE=ACTIVE` terus | belum ada paket input UDP |
+| `LINK=LOST` | kabel serial terputus |
 | `Mode ALT_HOLD not available` | frame type Pixhawk harus mendukung `ALT_HOLD` |
-| `ros2 launch` gagal, package tidak ditemukan | `source install/setup.bash` di terminal itu |
-
-Diagnostik cepat:
-
-```bash
-ros2 node list
-ros2 topic hz /rov/control/command
-cat log/latest_build/rovros/stdout_stderr.log
-```
+| `ros2 launch` gagal | `source install/setup.bash` di terminal itu |
 
 ## Known Issues
 
-1. `rov_startup.launch.py` adalah template lama dan tidak menjalankan
-   `failsafe_node`. Gunakan `rov_joystick`, `rov_keyboard`, atau
-   `rov_videosubmission`.
-2. Test linter masih template; belum ada unit test nyata untuk ketiga package.
-3. `camera_node` hanya menampilkan jendela: belum merekam ke file dan belum
-   streaming ke PC operator, sehingga syarat rekaman video submission belum
-   terpenuhi.
-4. IP dan port masih hardcoded (`192.168.2.2`, `5005`, `5006`); belum lewat
-   parameter/launch argument.
-5. `scripts/` berada di luar package colcon, jadi tidak ikut ter-install dan
-   harus dijalankan dari path repo.
+1. `camera_node` hanya menampilkan jendela: belum merekam file dan belum
+   publish `/sauvc/camera/image`, sehingga misi kualifikasi di robot asli belum
+   punya sumber gambar.
+2. `RUNBOOK_SIMULASI.md` yang dirujuk `sauvc_qual_sim.launch.py` belum ada.
+3. `rov_startup.launch.py` masih template lama dan tidak menjalankan
+   `failsafe_node`.
+4. IP dan port masih hardcoded di script pengirim UDP.
+5. Belum ada unit test nyata untuk ketiga package.
 
 ## Lisensi
 
 Apache-2.0 — lihat [`LICENSE`](LICENSE).
-
-## Repository
-
-<https://github.com/Project-ROV-ADB-DIKE/src>
