@@ -155,6 +155,32 @@ ros2 run rovros sauvc_qual --ros-args --params-file src/rovros/config/sauvc.yaml
 Trigger sama: satu `Empty` ke `/rov/mission/trigger`, atau set
 `auto_start: true`.
 
+### 5. Rekam dan putar ulang gerakan
+
+`recordmov_node` merekam `/rov/control/command` ke CSV; `replaymov_node`
+mengirim ulang isinya. Yang diulang adalah perintah, bukan posisi.
+
+```bash
+ros2 run rovros recordmov_node --ros-args -p path:=$HOME/rovros2_ws/rov_runs/gate1.csv
+ros2 run rovros replaymov_node --ros-args -p path:=$HOME/rovros2_ws/rov_runs/gate1.csv
+```
+
+| Parameter | Node | Arti |
+|---|---|---|
+| `path` | keduanya | lokasi CSV, folder dibuat otomatis |
+| `overwrite` | `recordmov_node` | `false` menolak menimpa file lama |
+| `speed` | `replaymov_node` | pengali waktu, default `1.0` |
+| `loop` | `replaymov_node` | putar terus, default `false` |
+
+Saat replay, `failsafe_node` **jangan** dijalankan karena sama-sama menulis ke
+`/rov/control/command`. Cukup `control_node`, `att_node`, `depth_node`.
+
+CSV berisi `t, surge, sway, heave, roll, pitch, yaw, grip, arm, alt_hold`,
+satu baris per pesan (±50 baris/detik); `arm` dan `alt_hold` bernilai `0`/`1`.
+Replay mengirim netral + disarm di akhir, dan Ctrl+C membuat `control_node`
+disarm dalam 0,5 detik. Simpan rekaman di `~/rovros2_ws/rov_runs/`, bukan di
+`src`.
+
 ## Node dan topik
 
 | Node | Fungsi | Subscribe | Publish |
@@ -166,6 +192,8 @@ Trigger sama: satu `Empty` ke `/rov/mission/trigger`, atau set
 | `keyboard_node` | input keyboard | UDP :5006 | `/rov/input/keyboard` |
 | `failsafe_node` | gabung input + watchdog | kedua input | `/rov/control/command` |
 | `camera_node` | preview kamera | kamera V4L2 | jendela OpenCV |
+| `recordmov_node` | rekam command ke CSV | `/rov/control/command` | CSV |
+| `replaymov_node` | putar ulang CSV | – | `/rov/control/command` |
 | `rolltrig_node` | trigger roll | `/rov/sensor/attitude` | `/rov/mission/trigger` |
 | `videosubmission_node` | misi AUV | `/rov/mission/trigger` | `/rov/control/command` |
 | `sauvc_cam` | deteksi gate | `/sauvc/camera/image` | `/sauvc/detection`, `/sauvc/debug` |

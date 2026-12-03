@@ -37,6 +37,8 @@ setup(
             'keyboard_node = rovros.rov_keyboardudp:main',
             'rolltrig_node = rovros.rov_rolltrig:main',
             'videosubmission_node = rovros.rov_videosubmission:main',
+            'recordmov_node = rovros.rov_recordmov:main',
+            'replaymov_node = rovros.rov_replaymov:main',
             #SAUVC 2027 (rovros/sauvc_2027)
             'sauvc_cam = rovros.sauvc_2027.sauvc_cam:main',
             'sauvc_qual = rovros.sauvc_2027.sauvc_qual:main'
