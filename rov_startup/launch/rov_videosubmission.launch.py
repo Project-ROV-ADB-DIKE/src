@@ -58,4 +58,10 @@ def generate_launch_description():
             name='rov_video_submission',
             output='screen',
         ),
+        Node(
+            package='rovros',
+            executable='camera_node',
+            name='rov_camera',
+            output='screen',
+        ),
     ])

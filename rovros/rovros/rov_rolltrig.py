@@ -25,7 +25,7 @@ from std_msgs.msg import Empty
 
 from rov_msgs.msg import ROVAttitude
 
-TRIGGER_ANGLE = 50.0     #derajat, miring ke kanan (CW) untuk memicu trigger
+TRIGGER_ANGLE = 30.0     #derajat, miring ke kanan (CW) untuk memicu trigger
 RELEASE_ANGLE = 20.0     #derajat, harus dimiringkan kembali di bawah ini sebelum bisa trigger lagi
 MIN_HOLD_TIME = 0.4      #detik, kemiringan harus bertahan di atas TRIGGER_ANGLE selama ini
 COOLDOWN_TIME = 1.5      #detik, jarak waktu minimal antar trigger
